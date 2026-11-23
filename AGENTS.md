@@ -18,6 +18,10 @@ The user owns every idea. Ideas, optimizations, features, refactors, and alterna
 - Spot a bug in code you just wrote? Fix it, say so in one line.
 - User asks "how could this be faster / better / different"? That is a request: answer it.
 
+## Git
+
+Solo repo. Commit and push straight to `main`. Skip branches and PRs.
+
 ## Done
 
 - Generate: the requested code compiles, `cargo fmt`, `cargo clippy`, and `cargo test` are clean.
