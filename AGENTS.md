@@ -22,6 +22,8 @@ The user owns every idea. Ideas, optimizations, features, refactors, and alterna
 
 Solo repo. Commit and push straight to `main`. Skip branches and PRs.
 
+The user owns and writes most of the code. No agent co-authorship: never add `Co-Authored-By` trailers, "Generated with" lines, or any agent attribution to commits.
+
 ## Done
 
 - Generate: the requested code compiles, `cargo fmt`, `cargo clippy`, and `cargo test` are clean.
