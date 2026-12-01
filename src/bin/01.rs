@@ -5,8 +5,21 @@ const ID_COUNT: usize = 1000;
 /// Product of the three IDs with the lowest rank. Absent IDs are skipped.
 fn product_of_three_best(input: &str, rank: fn(u16) -> i32) -> Option<u64> {
     let mut occurrences = [0u16; ID_COUNT];
-    for line in input.lines() {
-        occurrences[line.parse::<usize>().ok()?] += 1;
+    // Traverse, parse and count in a single pass over the raw bytes.
+    let mut id = 0usize;
+    let mut has_digits = false;
+    for &byte in input.as_bytes() {
+        if byte.is_ascii_digit() {
+            id = id * 10 + usize::from(byte - b'0');
+            has_digits = true;
+        } else if has_digits {
+            occurrences[id] += 1;
+            id = 0;
+            has_digits = false;
+        }
+    }
+    if has_digits {
+        occurrences[id] += 1;
     }
 
     let mut best_three = [(i32::MAX, 0u64); 3];

@@ -18,6 +18,10 @@ The user owns every idea. Ideas, optimizations, features, refactors, and alterna
 - Spot a bug in code you just wrote? Fix it, say so in one line.
 - User asks "how could this be faster / better / different"? That is a request: answer it.
 
+## Utils
+
+Reuse helpers from `src/util/` (parsing, grid, point, math, hash, etc.) when they fit. Check there before writing a new one.
+
 ## Git
 
 Solo repo. Commit and push straight to `main`. Skip branches and PRs.
