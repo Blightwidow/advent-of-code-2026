@@ -14,10 +14,6 @@ impl Mask {
         self.0[position / 64] |= 1 << (position % 64);
     }
 
-    fn contains(self, position: usize) -> bool {
-        self.0[position / 64] >> (position % 64) & 1 == 1
-    }
-
     fn count(self) -> u64 {
         self.0.iter().map(|word| u64::from(word.count_ones())).sum()
     }
@@ -30,15 +26,6 @@ impl Mask {
             // The high word goes in two shifts so a zero `bit_shift` needs no special case.
             word(index + word_shift) >> bit_shift
                 | (word(index + word_shift + 1) << 1) << (63 - bit_shift)
-        }))
-    }
-
-    /// Keeps only the positions below `limit`.
-    fn below(self, limit: usize) -> Self {
-        Self(std::array::from_fn(|index| {
-            let kept_bits = limit.saturating_sub(index * 64).min(64);
-            let keep = u64::MAX.checked_shr(64 - kept_bits as u32).unwrap_or(0);
-            self.0[index] & keep
         }))
     }
 
