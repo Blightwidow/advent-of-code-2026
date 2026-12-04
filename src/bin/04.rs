@@ -108,13 +108,66 @@ pub fn part_one(input: &str) -> Option<u64> {
     Some(total)
 }
 
+const LANE_LOW_BITS: u64 = 0x7F7F_7F7F_7F7F_7F7F;
+const LANE_HIGH_BITS: u64 = 0x8080_8080_8080_8080;
+const QUESTION_LANES: u64 = 0x3F3F_3F3F_3F3F_3F3F;
+const SWAR_PADDING: usize = 16;
+
+/// High bit set in every lane that is nonzero (lanes must be below 0x80).
+fn nonzero_lanes(word: u64) -> u64 {
+    (((word & LANE_LOW_BITS) + LANE_LOW_BITS) | word) & LANE_HIGH_BITS
+}
+
+fn load_word(bytes: &[u8], position: usize) -> u64 {
+    u64::from_le_bytes(bytes[position..position + 8].try_into().unwrap())
+}
+
+/// Exact check on raw bytes: every class of `period` holds at most one known color.
+fn is_valid_raw_period(bytes: &[u8], length: usize, period: usize) -> bool {
+    (0..period).all(|offset| {
+        let mut known_color = b'?';
+        bytes[offset..length].iter().step_by(period).all(|&color| {
+            if color == b'?' {
+                return true;
+            }
+            if known_color == b'?' {
+                known_color = color;
+            }
+            color == known_color
+        })
+    })
+}
+
+fn shortest_raw_period(bytes: &[u8], length: usize) -> usize {
+    (1..=length)
+        .find(|&period| {
+            let mut position = 0;
+            while position + period < length {
+                let left = load_word(bytes, position);
+                let right = load_word(bytes, position + period);
+                let unknown_left = !nonzero_lanes(left ^ QUESTION_LANES);
+                let unknown_right = !nonzero_lanes(right ^ QUESTION_LANES);
+                let conflicts = nonzero_lanes(left ^ right) & !unknown_left & !unknown_right;
+                if conflicts & LANE_HIGH_BITS != 0 {
+                    return false;
+                }
+                position += 8;
+            }
+            is_valid_raw_period(bytes, length, period)
+        })
+        .unwrap_or(0)
+}
+
 pub fn part_two(input: &str) -> Option<u64> {
-    let masks: Vec<u8> = input
-        .bytes()
-        .filter(|&byte| byte != b'\n')
-        .map(|byte| COLOR_MASKS[usize::from(byte)])
-        .collect();
-    Some(shortest_period(&masks) as u64)
+    // Branch-free newline strip: always write, only advance on non-newline.
+    let mut bytes = vec![b'?'; input.len() + SWAR_PADDING];
+    let mut length = 0;
+    for byte in input.bytes() {
+        bytes[length] = byte;
+        length += usize::from(byte != b'\n');
+    }
+    bytes[length..].fill(b'?');
+    Some(shortest_raw_period(&bytes, length) as u64)
 }
 
 #[cfg(test)]
