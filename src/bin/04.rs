@@ -108,18 +108,18 @@ pub fn part_one(input: &str) -> Option<u64> {
     Some(total)
 }
 
-const LANE_LOW_BITS: u64 = 0x7F7F_7F7F_7F7F_7F7F;
-const LANE_HIGH_BITS: u64 = 0x8080_8080_8080_8080;
-const QUESTION_LANES: u64 = 0x3F3F_3F3F_3F3F_3F3F;
-const SWAR_PADDING: usize = 16;
+const LANE_LOW_BITS: u128 = 0x7F7F_7F7F_7F7F_7F7F_7F7F_7F7F_7F7F_7F7F;
+const LANE_HIGH_BITS: u128 = 0x8080_8080_8080_8080_8080_8080_8080_8080;
+const QUESTION_LANES: u128 = 0x3F3F_3F3F_3F3F_3F3F_3F3F_3F3F_3F3F_3F3F;
+const SWAR_PADDING: usize = 32;
 
 /// High bit set in every lane that is nonzero (lanes must be below 0x80).
-fn nonzero_lanes(word: u64) -> u64 {
+fn nonzero_lanes(word: u128) -> u128 {
     (((word & LANE_LOW_BITS) + LANE_LOW_BITS) | word) & LANE_HIGH_BITS
 }
 
-fn load_word(bytes: &[u8], position: usize) -> u64 {
-    u64::from_le_bytes(bytes[position..position + 8].try_into().unwrap())
+fn load_word(bytes: &[u8], position: usize) -> u128 {
+    u128::from_le_bytes(bytes[position..position + 16].try_into().unwrap())
 }
 
 /// Exact check on raw bytes: every class of `period` holds at most one known color.
@@ -151,7 +151,7 @@ fn shortest_raw_period(bytes: &[u8], length: usize) -> usize {
                 if conflicts & LANE_HIGH_BITS != 0 {
                     return false;
                 }
-                position += 8;
+                position += 16;
             }
             is_valid_raw_period(bytes, length, period)
         })
