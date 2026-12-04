@@ -15,4 +15,3 @@ pub mod math;
 pub mod md5;
 pub mod parse;
 pub mod point;
-pub mod thread;

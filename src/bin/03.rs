@@ -1,103 +1,149 @@
 advent_of_code::solution!(3);
 
-/// Tree positions as `x << 8 | y`, top left is (0, 0).
-fn parse(input: &str) -> Vec<u16> {
-    let mut trees = Vec::new();
-    for (y, line) in input.lines().enumerate() {
-        for (x, byte) in line.bytes().enumerate() {
-            if byte == b'#' {
-                trees.push((x as u16) << 8 | y as u16);
-            }
-        }
+use advent_of_code::util::bitset::BiteratorExt;
+use std::ops::BitAnd;
+
+const WORDS: usize = 3;
+
+/// Set of up to 192 positions along a column or a row, one bit each.
+#[derive(Clone, Copy, Default)]
+struct Mask([u64; WORDS]);
+
+impl Mask {
+    fn set(&mut self, position: usize) {
+        self.0[position / 64] |= 1 << (position % 64);
     }
-    trees
+
+    fn contains(self, position: usize) -> bool {
+        self.0[position / 64] >> (position % 64) & 1 == 1
+    }
+
+    fn count(self) -> u64 {
+        self.0.iter().map(|word| u64::from(word.count_ones())).sum()
+    }
+
+    /// Bit `n` of the result is bit `n + shift` of the mask.
+    fn shift_down(self, shift: usize) -> Self {
+        let (word_shift, bit_shift) = (shift / 64, shift % 64);
+        let word = |index: usize| self.0.get(index).copied().unwrap_or(0);
+        Self(std::array::from_fn(|index| {
+            // The high word goes in two shifts so a zero `bit_shift` needs no special case.
+            word(index + word_shift) >> bit_shift
+                | (word(index + word_shift + 1) << 1) << (63 - bit_shift)
+        }))
+    }
+
+    /// Keeps only the positions below `limit`.
+    fn below(self, limit: usize) -> Self {
+        Self(std::array::from_fn(|index| {
+            let kept_bits = limit.saturating_sub(index * 64).min(64);
+            let keep = u64::MAX.checked_shr(64 - kept_bits as u32).unwrap_or(0);
+            self.0[index] & keep
+        }))
+    }
+
+    fn positions(self) -> impl Iterator<Item = usize> {
+        (0..WORDS).flat_map(move |index| self.0[index].biterator().map(move |bit| index * 64 + bit))
+    }
 }
 
-/// Every pair of trees sharing a column, first tree above second. With `across_columns`, also
-/// every pair of a tree with the trees of earlier columns, earlier tree first. Sorted.
-fn tree_pairs(trees: &[u16], across_columns: bool) -> Vec<(u16, u16)> {
-    // X sits in the high bits, so sorting makes trees of one column consecutive.
-    let mut column_major = trees.to_vec();
-    column_major.sort_unstable();
+impl BitAnd for Mask {
+    type Output = Self;
 
-    let mut pairs = Vec::new();
-    let mut earlier_tree_count = 0;
-    for column in column_major.chunk_by(|left, right| left >> 8 == right >> 8) {
-        for (first_index, &first) in column.iter().enumerate() {
-            for &second in &column[first_index + 1..] {
-                pairs.push((first, second));
-            }
-        }
-        if across_columns {
-            for &tree in column {
-                for &earlier_tree in &column_major[..earlier_tree_count] {
-                    pairs.push((earlier_tree, tree));
-                }
-            }
-        }
-        earlier_tree_count += column.len();
+    fn bitand(self, other: Self) -> Self {
+        Self(std::array::from_fn(|index| self.0[index] & other.0[index]))
     }
-    if across_columns {
-        pairs.sort_unstable();
-    }
-    pairs
 }
 
-fn coordinates(tree: u16) -> (i16, i16) {
-    ((tree >> 8) as i16, (tree & 0xff) as i16)
+struct Forest {
+    width: usize,
+    height: usize,
+    /// Per column, the rows holding a tree.
+    columns: Vec<Mask>,
 }
 
-fn tree_at(x: i16, y: i16) -> Option<u16> {
-    let in_grid = 0..=i16::from(u8::MAX);
-    (in_grid.contains(&x) && in_grid.contains(&y)).then_some((x as u16) << 8 | y as u16)
+impl Forest {
+    fn parse(input: &str) -> Self {
+        let rows: Vec<&[u8]> = input.lines().map(str::as_bytes).collect();
+        let width = rows.first().map_or(0, |row| row.len());
+        let height = rows.len();
+        debug_assert!(width <= WORDS * 64 && height <= WORDS * 64);
+
+        let mut columns = vec![Mask::default(); width];
+        for (y, row) in rows.iter().enumerate() {
+            let (word, bit) = (y / 64, y % 64);
+            for (column, &byte) in columns.iter_mut().zip(*row) {
+                // Branch-free: trees are too irregular to predict.
+                column.0[word] |= u64::from(byte == b'#') << bit;
+            }
+        }
+
+        Self {
+            width,
+            height,
+            columns,
+        }
+    }
+
+    /// Per row, the columns holding a tree, counted from the right edge.
+    fn mirrored_rows(&self) -> Vec<Mask> {
+        let mut rows = vec![Mask::default(); self.height];
+        for (x, column) in self.columns.iter().enumerate() {
+            for y in column.positions() {
+                rows[y].set(self.width - 1 - x);
+            }
+        }
+        rows
+    }
 }
 
 pub fn part_one(input: &str) -> Option<u64> {
-    let trees = parse(input);
-    let pairs = tree_pairs(&trees, false);
+    let forest = Forest::parse(input);
 
-    // A vertical pair is the left side of a square when the same pair, shifted right by its
-    // own height, also exists.
-    let squares = pairs
-        .iter()
-        .filter(|&&(top, bottom)| {
-            let side = bottom - top;
-            let shift = side << 8;
-            match (top.checked_add(shift), bottom.checked_add(shift)) {
-                (Some(shifted_top), Some(shifted_bottom)) => {
-                    pairs.binary_search(&(shifted_top, shifted_bottom)).is_ok()
-                }
-                _ => false,
-            }
-        })
-        .count();
-    Some(squares as u64)
+    // For two columns `side` apart, a square starts at each row where both have a tree and both
+    // have one again `side` rows lower.
+    let mut squares = 0;
+    for left in 0..forest.width {
+        for side in 1..forest.width - left {
+            let shared = forest.columns[left] & forest.columns[left + side];
+            squares += (shared & shared.shift_down(side)).count();
+        }
+    }
+    Some(squares)
 }
 
 pub fn part_two(input: &str) -> Option<u64> {
-    let trees = parse(input);
-    let pairs = tree_pairs(&trees, true);
+    let forest = Forest::parse(input);
+    let mirrored_rows = forest.mirrored_rows();
 
-    // A pair is a side. Its square exists when the same pair, moved by the side turned a
-    // quarter, also exists. Each square has two pairs of opposite sides, so it is found twice.
-    let matches = pairs
-        .iter()
-        .filter(|&&(first, second)| {
-            let (first_x, first_y) = coordinates(first);
-            let (second_x, second_y) = coordinates(second);
-            let (turned_x, turned_y) = (first_y - second_y, second_x - first_x);
-            match (
-                tree_at(first_x + turned_x, first_y + turned_y),
-                tree_at(second_x + turned_x, second_y + turned_y),
-            ) {
-                (Some(moved_first), Some(moved_second)) => {
-                    pairs.binary_search(&(moved_first, moved_second)).is_ok()
+    // Walk each square along its sides in one turning direction. Exactly one of its four sides
+    // points right and not up, so only look at those: each square is found once.
+    let mut squares = 0;
+    for first_x in 0..forest.width {
+        for first_y in forest.columns[first_x].positions() {
+            // The other two corners sit a quarter turn away: (-side_y, +side_x). To stay in the
+            // grid, side_y <= first_x and side_x + side_y <= rows left below the first tree.
+            let reach = forest.height - 1 - first_y;
+            let last_second_x = (first_x + reach).min(forest.width - 1);
+            for second_x in first_x + 1..=last_second_x {
+                let side_x = second_x - first_x;
+                let max_side_y = first_x.min(reach - side_x);
+
+                // Bit `side_y` of each mask tells if that corner holds a tree: the second one
+                // `side_y` rows below the first, the fourth `side_y` columns left of it.
+                let second_corners = forest.columns[second_x].shift_down(first_y);
+                let fourth_corners =
+                    mirrored_rows[first_y + side_x].shift_down(forest.width - 1 - first_x);
+                let candidates = (second_corners & fourth_corners).below(max_side_y + 1);
+                for side_y in candidates.positions() {
+                    let third_x = second_x - side_y;
+                    let third_y = first_y + side_y + side_x;
+                    squares += u64::from(forest.columns[third_x].contains(third_y));
                 }
-                _ => false,
             }
-        })
-        .count();
-    Some(matches as u64 / 2)
+        }
+    }
+    Some(squares)
 }
 
 #[cfg(test)]

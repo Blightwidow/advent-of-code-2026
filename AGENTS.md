@@ -39,6 +39,10 @@ The user owns every idea. Ideas, optimizations, features, refactors, and alterna
 - Spot a bug in code you just wrote? Fix it, say so in one line.
 - User asks "how could this be faster / better / different"? That is a request: answer it.
 
+## Performance
+
+Single-threaded only. Never add multi-threading or parallelism (threads, rayon, parallel iterators). Optimize mono-thread timing.
+
 ## Utils
 
 Reuse helpers from `src/util/` (parsing, grid, point, math, hash, etc.) when they fit. Check there before writing a new one.
