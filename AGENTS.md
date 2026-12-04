@@ -1,6 +1,27 @@
 # AGENTS.md
 
-Advent of Code 2026 solutions in Rust. Commands and layout: see `README.md`.
+Advent of Code 2026 solutions in Rust.
+
+## Commands
+
+```sh
+cargo scaffold <day>   # create src/bin/<day>.rs + empty input / example files (--download to also fetch input)
+cargo download <day>   # download input + puzzle description (needs aoc-cli)
+cargo read <day>       # print puzzle description (needs aoc-cli)
+cargo today            # scaffold + download + read the current day (December only)
+cargo solve <day>      # run solution on real input (--release, --submit <part>, --dhat)
+cargo all              # run all solutions
+cargo time <day>       # benchmark (--all, --store to write into README.md)
+cargo test             # run tests (--bin <day> to scope)
+cargo fmt              # format
+cargo clippy           # lint
+```
+
+## Layout
+
+- Solutions: `src/bin/<day>.rs`. Inputs: `data/inputs/`. Examples: `data/examples/`.
+- Every solution has tests running against its example file.
+- Year set by `AOC_YEAR` in `.cargo/config.toml` (`2026`). 12 days per year.
 
 ## Role
 
