@@ -2,6 +2,7 @@ advent_of_code::solution!(2);
 
 const LOOP_SIZE: u8 = 6;
 const NOT_A_WAYPOINT: u8 = 0;
+const HISTOGRAM_COUNT: usize = 4;
 
 /// Waypoint position per byte (1..=LOOP_SIZE), `NOT_A_WAYPOINT` for every other byte.
 const WAYPOINT_POSITIONS: [u8; 256] = {
@@ -30,9 +31,24 @@ pub fn part_one(input: &str) -> Option<u64> {
 
 pub fn part_two(input: &str) -> Option<u64> {
     // Indexed by waypoint position. Slot `NOT_A_WAYPOINT` soaks up other bytes, branch-free.
+    // Four histograms filled in turn, so consecutive equal letters don't wait on each other.
+    let mut histograms = [[0u16; LOOP_SIZE as usize + 1]; HISTOGRAM_COUNT];
+    let chunks = input.as_bytes().chunks_exact(HISTOGRAM_COUNT);
+    let remainder = chunks.remainder();
+    for chunk in chunks {
+        for (histogram, &byte) in histograms.iter_mut().zip(chunk) {
+            histogram[usize::from(WAYPOINT_POSITIONS[usize::from(byte)])] += 1;
+        }
+    }
+    for (histogram, &byte) in histograms.iter_mut().zip(remainder) {
+        histogram[usize::from(WAYPOINT_POSITIONS[usize::from(byte)])] += 1;
+    }
+
     let mut counts = [0u16; LOOP_SIZE as usize + 1];
-    for byte in input.bytes() {
-        counts[usize::from(WAYPOINT_POSITIONS[usize::from(byte)])] += 1;
+    for histogram in &histograms {
+        for (count, partial_count) in counts.iter_mut().zip(histogram) {
+            *count += partial_count;
+        }
     }
     counts[usize::from(NOT_A_WAYPOINT)] = 0;
 
