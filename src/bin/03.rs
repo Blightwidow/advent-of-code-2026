@@ -95,6 +95,17 @@ impl Forest {
         }
         rows
     }
+
+    /// Per anti-diagonal `x + y`, the rows holding a tree.
+    fn anti_diagonals(&self) -> Vec<Mask> {
+        let mut diagonals = vec![Mask::default(); self.width + self.height - 1];
+        for (x, column) in self.columns.iter().enumerate() {
+            for y in column.positions() {
+                diagonals[x + y].set(y);
+            }
+        }
+        diagonals
+    }
 }
 
 pub fn part_one(input: &str) -> Option<u64> {
@@ -115,31 +126,35 @@ pub fn part_one(input: &str) -> Option<u64> {
 pub fn part_two(input: &str) -> Option<u64> {
     let forest = Forest::parse(input);
     let mirrored_rows = forest.mirrored_rows();
+    let anti_diagonals = forest.anti_diagonals();
 
     // Walk each square along its sides in one turning direction. Exactly one of its four sides
     // points right and not up, so only look at those: each square is found once.
     let mut squares = 0;
-    for first_x in 0..forest.width {
-        for first_y in forest.columns[first_x].positions() {
+    let mut shifted_columns = vec![Mask::default(); forest.width];
+    for first_y in 0..forest.height {
+        let row = mirrored_rows[first_y];
+        if row.count() == 0 {
+            continue;
+        }
+        // Shared by every tree of this row.
+        for (shifted, column) in shifted_columns.iter_mut().zip(&forest.columns) {
+            *shifted = column.shift_down(first_y);
+        }
+        for mirrored_x in row.positions() {
+            let first_x = forest.width - 1 - mirrored_x;
             // The other two corners sit a quarter turn away: (-side_y, +side_x). To stay in the
             // grid, side_y <= first_x and side_x + side_y <= rows left below the first tree.
             let reach = forest.height - 1 - first_y;
             let last_second_x = (first_x + reach).min(forest.width - 1);
             for second_x in first_x + 1..=last_second_x {
                 let side_x = second_x - first_x;
-                let max_side_y = first_x.min(reach - side_x);
-
-                // Bit `side_y` of each mask tells if that corner holds a tree: the second one
-                // `side_y` rows below the first, the fourth `side_y` columns left of it.
-                let second_corners = forest.columns[second_x].shift_down(first_y);
+                let second_corners = shifted_columns[second_x];
                 let fourth_corners =
                     mirrored_rows[first_y + side_x].shift_down(forest.width - 1 - first_x);
-                let candidates = (second_corners & fourth_corners).below(max_side_y + 1);
-                for side_y in candidates.positions() {
-                    let third_x = second_x - side_y;
-                    let third_y = first_y + side_y + side_x;
-                    squares += u64::from(forest.columns[third_x].contains(third_y));
-                }
+                let third_corners =
+                    anti_diagonals[second_x + first_y + side_x].shift_down(first_y + side_x);
+                squares += (second_corners & fourth_corners & third_corners).count();
             }
         }
     }
