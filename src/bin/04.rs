@@ -32,14 +32,78 @@ fn shortest_period(masks: &[u8]) -> usize {
         .unwrap_or(0)
 }
 
+const BITS_PER_COLOR_SLOT: usize = 6;
+const MAX_LINE_LENGTH: usize = 10;
+
+const SLOT_STARTS: u64 = {
+    let mut starts = 0;
+    let mut slot = 0;
+    while slot < MAX_LINE_LENGTH {
+        starts |= 1 << (BITS_PER_COLOR_SLOT * slot);
+        slot += 1;
+    }
+    starts
+};
+
+const EXCLUDED_COLORS: [u64; 256] = {
+    let mut excluded = [0; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        excluded[byte] = (!COLOR_MASKS[byte] & ANY_COLOR) as u64;
+        byte += 1;
+    }
+    excluded
+};
+
+fn pack(barcode: &str) -> u64 {
+    let mut packed = 0u64;
+    for (position, byte) in barcode.bytes().enumerate() {
+        packed |= EXCLUDED_COLORS[usize::from(byte)] << (BITS_PER_COLOR_SLOT * position);
+    }
+    packed
+}
+
+fn period_conflicts(packed: u64, period: usize) -> bool {
+    let mut class_excluded = packed;
+    let mut offset = period;
+    while offset < MAX_LINE_LENGTH {
+        class_excluded |= packed >> (BITS_PER_COLOR_SLOT * offset);
+        offset += period;
+    }
+    let all_excluded = class_excluded
+        & (class_excluded >> 1)
+        & (class_excluded >> 2)
+        & (class_excluded >> 3)
+        & (class_excluded >> 4)
+        & (class_excluded >> 5);
+    let class_starts = SLOT_STARTS & ((1 << (BITS_PER_COLOR_SLOT * period)) - 1);
+    all_excluded & class_starts != 0
+}
+
+fn shortest_packed_period(packed: u64) -> u64 {
+    (1..=MAX_LINE_LENGTH)
+        .find(|&period| !period_conflicts(packed, period))
+        .unwrap_or(0) as u64
+}
+
 pub fn part_one(input: &str) -> Option<u64> {
     let mut total = 0;
-    for barcode in input.lines() {
-        let mut masks = [ANY_COLOR; 16];
-        for (mask, byte) in masks.iter_mut().zip(barcode.bytes()) {
-            *mask = COLOR_MASKS[usize::from(byte)];
+    let mut packed = 0u64;
+    let mut length = 0;
+    for byte in input.bytes() {
+        if byte == b'\n' {
+            if length > 0 {
+                total += shortest_packed_period(packed);
+            }
+            packed = 0;
+            length = 0;
+        } else {
+            packed |= EXCLUDED_COLORS[usize::from(byte)] << (BITS_PER_COLOR_SLOT * length);
+            length += 1;
         }
-        total += shortest_period(&masks[..barcode.len()]) as u64;
+    }
+    if length > 0 {
+        total += shortest_packed_period(packed);
     }
     Some(total)
 }
