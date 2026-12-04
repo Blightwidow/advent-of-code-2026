@@ -14,24 +14,6 @@ const COLOR_MASKS: [u8; 256] = {
     masks
 };
 
-/// True when repeating `masks[..period]` can reproduce the barcode, unknowns matching anything.
-/// Positions sharing the same residue modulo `period` must have a color in common.
-fn is_valid_period(masks: &[u8], period: usize) -> bool {
-    (0..period).all(|offset| {
-        masks[offset..]
-            .iter()
-            .step_by(period)
-            .fold(ANY_COLOR, |common, &mask| common & mask)
-            != 0
-    })
-}
-
-fn shortest_period(masks: &[u8]) -> usize {
-    (1..=masks.len())
-        .find(|&period| is_valid_period(masks, period))
-        .unwrap_or(0)
-}
-
 const BITS_PER_COLOR_SLOT: usize = 6;
 const MAX_LINE_LENGTH: usize = 10;
 
@@ -54,14 +36,6 @@ const EXCLUDED_COLORS: [u64; 256] = {
     }
     excluded
 };
-
-fn pack(barcode: &str) -> u64 {
-    let mut packed = 0u64;
-    for (position, byte) in barcode.bytes().enumerate() {
-        packed |= EXCLUDED_COLORS[usize::from(byte)] << (BITS_PER_COLOR_SLOT * position);
-    }
-    packed
-}
 
 fn period_conflicts(packed: u64, period: usize) -> bool {
     let mut class_excluded = packed;
