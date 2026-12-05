@@ -119,21 +119,83 @@ pub fn part_one(input: &str) -> Option<u64> {
     Some(reachable.iter().sum())
 }
 
+impl Button {
+    /// `press` for values below `DISPLAY_LIMIT`, on `u32`.
+    fn press_small(self, value: u32) -> Option<u32> {
+        match self {
+            Self::Append { digits, scale } => {
+                u32::try_from(u64::from(value).checked_mul(scale)?.checked_add(digits)?).ok()
+            }
+            Self::Multiply(factor) => u32::try_from(u64::from(value).checked_mul(factor)?).ok(),
+            Self::Divide(divisor) => match u32::try_from(divisor) {
+                Ok(divisor) => value.checked_div(divisor),
+                Err(_) => Some(0),
+            },
+            Self::Replace { from, to } => Some(replace_digit_small(value, from as u32, to as u32)),
+            Self::Octal => Some(octal_digits_small(value)),
+            Self::Backspace => Some(value / 10),
+        }
+    }
+}
+
+fn overflow_cutoff(button: Button) -> u32 {
+    let limit = DISPLAY_LIMIT as u64;
+    let cutoff = match button {
+        Button::Append { scale, .. } => limit.div_ceil(scale),
+        Button::Multiply(factor) if factor >= 2 => limit.div_ceil(factor),
+        _ => return u32::MAX,
+    };
+    cutoff as u32
+}
+
+fn replace_digit_small(mut value: u32, from: u32, to: u32) -> u32 {
+    let mut result = 0;
+    let mut place = 1;
+    loop {
+        let digit = value % 10;
+        result += place * if digit == from { to } else { digit };
+        value /= 10;
+        if value == 0 {
+            return result;
+        }
+        place *= 10;
+    }
+}
+
+fn octal_digits_small(mut value: u32) -> u32 {
+    let mut result = 0;
+    let mut place = 1;
+    loop {
+        result += (value % 8) * place;
+        value /= 8;
+        if value == 0 {
+            return result;
+        }
+        place *= 10;
+    }
+}
+
 pub fn part_two(input: &str) -> Option<u64> {
-    let buttons = parse_buttons(input)?;
+    let buttons: Vec<(Button, u32)> = parse_buttons(input)?
+        .into_iter()
+        .map(|button| (button, overflow_cutoff(button)))
+        .collect();
     let mut visited = [false; DISPLAY_LIMIT];
     visited[0] = true;
-    let mut stack = vec![0u64];
-    let mut sum = 0;
+    let mut stack = vec![0u32];
+    let mut sum = 0u64;
 
     while let Some(value) = stack.pop() {
-        for button in &buttons {
-            if let Some(next) = button.press(value)
+        for &(button, cutoff) in &buttons {
+            if value >= cutoff {
+                continue;
+            }
+            if let Some(next) = button.press_small(value)
                 && let Some(seen) = visited.get_mut(next as usize)
                 && !*seen
             {
                 *seen = true;
-                sum += next;
+                sum += u64::from(next);
                 stack.push(next);
             }
         }
