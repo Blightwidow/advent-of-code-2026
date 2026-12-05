@@ -3,7 +3,8 @@ use std::collections::VecDeque;
 
 advent_of_code::solution!(5);
 
-const MAX_PRESSES: u8 = 3;
+const PART_ONE_PRESSES: u32 = 3;
+const FOUR_DIGITS_LIMIT: u64 = 10_000;
 
 enum Button {
     Append(u64),
@@ -51,17 +52,18 @@ fn parse_buttons(input: &str) -> Option<Vec<Button>> {
     input.split_whitespace().map(Button::parse).collect()
 }
 
-pub fn part_one(input: &str) -> Option<u64> {
+fn reachable_sum(input: &str, max_presses: u32, display_limit: u64) -> Option<u64> {
     let buttons = parse_buttons(input)?;
     let mut reachable = FastSet::build([0u64]);
-    let mut queue = VecDeque::from([(0u64, 0u8)]);
+    let mut queue = VecDeque::from([(0u64, 0u32)]);
 
     while let Some((value, presses)) = queue.pop_front() {
-        if presses == MAX_PRESSES {
+        if presses == max_presses {
             continue;
         }
         for button in &buttons {
             if let Some(next) = button.press(value)
+                && next < display_limit
                 && reachable.insert(next)
             {
                 queue.push_back((next, presses + 1));
@@ -72,8 +74,12 @@ pub fn part_one(input: &str) -> Option<u64> {
     Some(reachable.iter().sum())
 }
 
+pub fn part_one(input: &str) -> Option<u64> {
+    reachable_sum(input, PART_ONE_PRESSES, u64::MAX)
+}
+
 pub fn part_two(input: &str) -> Option<u64> {
-    None
+    reachable_sum(input, u32::MAX, FOUR_DIGITS_LIMIT)
 }
 
 #[cfg(test)]
@@ -89,6 +95,6 @@ mod tests {
     #[test]
     fn test_part_two() {
         let result = part_two(&advent_of_code::template::read_file("examples", DAY));
-        assert_eq!(result, None);
+        assert_eq!(result, Some(35332647));
     }
 }
