@@ -4,13 +4,21 @@ use std::collections::VecDeque;
 advent_of_code::solution!(5);
 
 const PART_ONE_PRESSES: u32 = 3;
-const FOUR_DIGITS_LIMIT: u64 = 10_000;
+const DISPLAY_LIMIT: usize = 10_000;
 
+#[derive(Clone, Copy)]
 enum Button {
-    Append(u64),
+    /// `scale` is `10^(digit count of the appended number)`.
+    Append {
+        digits: u64,
+        scale: u64,
+    },
     Multiply(u64),
     Divide(u64),
-    Replace(String, String),
+    Replace {
+        from: u64,
+        to: u64,
+    },
     Octal,
     Backspace,
 }
@@ -27,24 +35,62 @@ impl Button {
                 } else if let Some(divisor) = inner.strip_prefix('/') {
                     Self::Divide(divisor.parse().ok()?)
                 } else if let Some((from, to)) = inner.split_once("->") {
-                    Self::Replace(from.to_string(), to.to_string())
+                    Self::Replace {
+                        from: parse_digit(from)?,
+                        to: parse_digit(to)?,
+                    }
                 } else {
-                    Self::Append(inner.parse().ok()?)
+                    Self::Append {
+                        digits: inner.parse().ok()?,
+                        scale: 10u64.checked_pow(u32::try_from(inner.len()).ok()?)?,
+                    }
                 }
             }
         })
     }
 
-    fn press(&self, value: u64) -> Option<u64> {
+    fn press(self, value: u64) -> Option<u64> {
         match self {
-            Self::Append(digits) if value == 0 => Some(*digits),
-            Self::Append(digits) => format!("{value}{digits}").parse().ok(),
-            Self::Multiply(factor) => value.checked_mul(*factor),
-            Self::Divide(divisor) => value.checked_div(*divisor),
-            Self::Replace(from, to) => value.to_string().replace(from, to).parse().ok(),
-            Self::Octal => format!("{value:o}").parse().ok(),
+            Self::Append { digits, scale } => value.checked_mul(scale)?.checked_add(digits),
+            Self::Multiply(factor) => value.checked_mul(factor),
+            Self::Divide(divisor) => value.checked_div(divisor),
+            Self::Replace { from, to } => Some(replace_digit(value, from, to)),
+            Self::Octal => octal_digits(value),
             Self::Backspace => Some(value / 10),
         }
+    }
+}
+
+fn parse_digit(token: &str) -> Option<u64> {
+    token.parse().ok().filter(|&digit| digit < 10)
+}
+
+/// Replaces every decimal digit `from` of `value` by the digit `to`.
+fn replace_digit(mut value: u64, from: u64, to: u64) -> u64 {
+    let mut result = 0;
+    let mut place = 1;
+    loop {
+        let digit = value % 10;
+        result += place * if digit == from { to } else { digit };
+        value /= 10;
+        if value == 0 {
+            return result;
+        }
+        place *= 10;
+    }
+}
+
+/// Octal representation of `value`, read as a decimal number.
+fn octal_digits(mut value: u64) -> Option<u64> {
+    let mut result = 0u64;
+    let mut place = 1u64;
+    loop {
+        result = result.checked_add((value % 8).checked_mul(place)?)?;
+        value /= 8;
+        if value == 0 {
+            return Some(result);
+        }
+        place = place.checked_mul(10)?;
     }
 }
 
@@ -52,18 +98,17 @@ fn parse_buttons(input: &str) -> Option<Vec<Button>> {
     input.split_whitespace().map(Button::parse).collect()
 }
 
-fn reachable_sum(input: &str, max_presses: u32, display_limit: u64) -> Option<u64> {
+pub fn part_one(input: &str) -> Option<u64> {
     let buttons = parse_buttons(input)?;
     let mut reachable = FastSet::build([0u64]);
     let mut queue = VecDeque::from([(0u64, 0u32)]);
 
     while let Some((value, presses)) = queue.pop_front() {
-        if presses == max_presses {
+        if presses == PART_ONE_PRESSES {
             continue;
         }
         for button in &buttons {
             if let Some(next) = button.press(value)
-                && next < display_limit
                 && reachable.insert(next)
             {
                 queue.push_back((next, presses + 1));
@@ -74,12 +119,27 @@ fn reachable_sum(input: &str, max_presses: u32, display_limit: u64) -> Option<u6
     Some(reachable.iter().sum())
 }
 
-pub fn part_one(input: &str) -> Option<u64> {
-    reachable_sum(input, PART_ONE_PRESSES, u64::MAX)
-}
-
 pub fn part_two(input: &str) -> Option<u64> {
-    reachable_sum(input, u32::MAX, FOUR_DIGITS_LIMIT)
+    let buttons = parse_buttons(input)?;
+    let mut visited = [false; DISPLAY_LIMIT];
+    visited[0] = true;
+    let mut stack = vec![0u64];
+    let mut sum = 0;
+
+    while let Some(value) = stack.pop() {
+        for button in &buttons {
+            if let Some(next) = button.press(value)
+                && let Some(seen) = visited.get_mut(next as usize)
+                && !*seen
+            {
+                *seen = true;
+                sum += next;
+                stack.push(next);
+            }
+        }
+    }
+
+    Some(sum)
 }
 
 #[cfg(test)]
