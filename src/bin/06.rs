@@ -2,23 +2,70 @@ use advent_of_code::util::point::*;
 
 advent_of_code::solution!(6);
 
-type Neighbors = Vec<Vec<u16>>;
+const MAX_WIRES: usize = 4;
+
+/// Wires of each light, indexed by light ID. Lights sit on a square grid: four wires at most.
+struct Neighbors {
+    adjacent: Vec<[u16; MAX_WIRES]>,
+    degree: Vec<u8>,
+}
+
+impl Neighbors {
+    fn len(&self) -> usize {
+        self.adjacent.len()
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &[u16]> {
+        (0..self.len()).map(|light| &self[light])
+    }
+
+    fn connect(&mut self, light: usize, other: usize) {
+        let needed = light.max(other) + 1;
+        if self.adjacent.len() < needed {
+            self.adjacent.resize(needed, [0; MAX_WIRES]);
+            self.degree.resize(needed, 0);
+        }
+        for (from, to) in [(light, other), (other, light)] {
+            self.adjacent[from][usize::from(self.degree[from])] = to as u16;
+            self.degree[from] += 1;
+        }
+    }
+}
+
+impl std::ops::Index<usize> for Neighbors {
+    type Output = [u16];
+
+    fn index(&self, light: usize) -> &[u16] {
+        &self.adjacent[light][..usize::from(self.degree[light])]
+    }
+}
+
+fn read_number(bytes: &[u8], mut position: usize) -> (usize, usize) {
+    let mut number = 0;
+    while position < bytes.len() && bytes[position].is_ascii_digit() {
+        number = number * 10 + usize::from(bytes[position] - b'0');
+        position += 1;
+    }
+    (number, position)
+}
 
 fn parse(input: &str) -> Neighbors {
-    let mut neighbors: Neighbors = Vec::new();
-    for line in input.lines() {
-        let Some((light, connected)) = line.split_once('-') else {
-            continue;
-        };
-        let light: usize = light.parse().unwrap();
-        for other in connected.split(',') {
-            let other: usize = other.parse().unwrap();
-            let needed = light.max(other) + 1;
-            if neighbors.len() < needed {
-                neighbors.resize(needed, Vec::new());
+    let bytes = input.as_bytes();
+    let mut neighbors = Neighbors {
+        adjacent: Vec::new(),
+        degree: Vec::new(),
+    };
+    let mut position = 0;
+    while position < bytes.len() {
+        let (light, after_light) = read_number(bytes, position);
+        position = after_light + 1; // skip '-'
+        loop {
+            let (other, after_other) = read_number(bytes, position);
+            neighbors.connect(light, other);
+            position = after_other + 1; // skip ',' or '\n'
+            if after_other >= bytes.len() || bytes[after_other] == b'\n' {
+                break;
             }
-            neighbors[light].push(other as u16);
-            neighbors[other].push(light as u16);
         }
     }
     neighbors
@@ -97,75 +144,78 @@ const ANCHORS: [(u16, Point); 3] = [
     (3, Point::new(56, 35)),
 ];
 
-/// Wire count from `start` to every light.
-fn wire_distances(neighbors: &Neighbors, start: u16) -> Vec<i32> {
-    let mut distance = vec![-1; neighbors.len()];
-    let mut queue = vec![start];
+/// Wire count from `start` to every light, into `distance`. Distance equals Manhattan distance.
+fn wire_distances(neighbors: &Neighbors, start: u16, distance: &mut [u16], queue: &mut Vec<u16>) {
+    distance.fill(u16::MAX);
+    queue.clear();
+    queue.push(start);
     distance[usize::from(start)] = 0;
     let mut head = 0;
     while head < queue.len() {
         let light = queue[head];
         head += 1;
+        let next_distance = distance[usize::from(light)] + 1;
         for &other in &neighbors[usize::from(light)] {
-            if distance[usize::from(other)] < 0 {
-                distance[usize::from(other)] = distance[usize::from(light)] + 1;
+            if distance[usize::from(other)] == u16::MAX {
+                distance[usize::from(other)] = next_distance;
                 queue.push(other);
             }
         }
     }
-    distance
 }
 
-/// Wire distance equals Manhattan distance. Every point at the given distance from all the
-/// known points, scanned on the diamond around the nearest one.
-fn candidates(known: &[(Point, i32)]) -> Vec<Point> {
-    let &(center, radius) = known.iter().min_by_key(|(_, wires)| wires).unwrap();
-    let mut found = Vec::new();
-    for offset_x in -radius..=radius {
-        let offset_y = radius - offset_x.abs();
-        let signs: &[i32] = if offset_y == 0 { &[1] } else { &[1, -1] };
-        for &sign in signs {
-            let point = Point::new(center.x + offset_x, center.y + sign * offset_y);
-            if known
-                .iter()
-                .all(|&(other, wires)| point.manhattan(other) == wires)
-            {
-                found.push(point);
-            }
-        }
-    }
-    found
-}
-
-/// Three anchors can leave a diagonal of candidates. A light that is itself located without
-/// ambiguity acts as a fourth anchor and cuts the diagonal down.
+/// Place the target using the grid's own frame, given by the distances to two adjacent corners
+/// (`row + column` and `row + last - column`), then flip / rotate it onto the three anchors.
 fn locate(neighbors: &Neighbors, anchors: [(u16, Point); 3], target: u16) -> Option<Point> {
-    if usize::from(target) >= neighbors.len() {
+    let light_count = neighbors.len();
+    if usize::from(target) >= light_count {
         return None;
     }
-    let from_anchors = anchors.map(|(light, _)| wire_distances(neighbors, light));
-    let from_target = wire_distances(neighbors, target);
+    let side = neighbors
+        .iter()
+        .filter(|list| !list.is_empty())
+        .count()
+        .isqrt();
+    let last = side as i32 - 1;
 
-    let known_for = |light: usize| -> Vec<(Point, i32)> {
-        (0..3)
-            .map(|index| (anchors[index].1, from_anchors[index][light]))
-            .collect()
+    let mut distances = vec![0; 2 * light_count];
+    let (from_first, from_second) = distances.split_at_mut(light_count);
+    let mut queue = Vec::with_capacity(light_count);
+
+    let first_corner = neighbors.iter().position(|list| list.len() == 2)? as u16;
+    wire_distances(neighbors, first_corner, from_first, &mut queue);
+    // Of the other corners, the adjacent ones are `last` wires away, the opposite one twice that.
+    let second_corner = (0..light_count)
+        .find(|&light| neighbors[light].len() == 2 && i32::from(from_first[light]) == last)?
+        as u16;
+    wire_distances(neighbors, second_corner, from_second, &mut queue);
+
+    let grid_position = |light: u16| {
+        let from_first = i32::from(from_first[usize::from(light)]);
+        let from_second = i32::from(from_second[usize::from(light)]);
+        let column = (from_first - from_second + last) / 2;
+        (from_first - column, column)
     };
-    let target_candidates = candidates(&known_for(usize::from(target)));
-    if let [only] = target_candidates[..] {
-        return Some(only);
-    }
+    let anchor_positions = anchors.map(|(light, _)| grid_position(light));
+    let target_position = grid_position(target);
 
-    for helper in (0..neighbors.len()).filter(|&light| !neighbors[light].is_empty()) {
-        let helper_candidates = candidates(&known_for(helper));
-        let [helper_point] = helper_candidates[..] else {
-            continue;
-        };
-        let mut remaining = target_candidates
-            .iter()
-            .filter(|point| point.manhattan(helper_point) == from_target[helper]);
-        if let (Some(&only), None) = (remaining.next(), remaining.next()) {
-            return Some(only);
+    for swap in [false, true] {
+        for row_sign in [1, -1] {
+            for column_sign in [1, -1] {
+                let orient = |(row, column): (i32, i32)| {
+                    let (first, second) = if swap { (column, row) } else { (row, column) };
+                    (row_sign * first, column_sign * second)
+                };
+                let (anchor_x, anchor_y) = orient(anchor_positions[0]);
+                let (offset_x, offset_y) = (anchors[0].1.x - anchor_x, anchors[0].1.y - anchor_y);
+                let place = |position| {
+                    let (x, y) = orient(position);
+                    Point::new(x + offset_x, y + offset_y)
+                };
+                if (1..3).all(|index| place(anchor_positions[index]) == anchors[index].1) {
+                    return Some(place(target_position));
+                }
+            }
         }
     }
     None
