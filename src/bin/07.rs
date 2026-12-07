@@ -404,14 +404,10 @@ impl Equation {
         }
     }
 
-    /// Add `coefficient * location`, or move it to the constant side when its position is known.
-    fn add_term(&mut self, location: u16, coefficient: i64, known: Option<Point>) {
-        if let Some(point) = known {
-            self.constant[0] = self.constant[0] - Rational::whole(coefficient * i64::from(point.x));
-            self.constant[1] = self.constant[1] - Rational::whole(coefficient * i64::from(point.y));
-        } else {
-            self.add_to_term(location, Rational::whole(coefficient));
-        }
+    /// Move `coefficient * point` to the constant side.
+    fn subtract_known(&mut self, coefficient: i64, point: Point) {
+        self.constant[0] = self.constant[0] - Rational::whole(coefficient * i64::from(point.x));
+        self.constant[1] = self.constant[1] - Rational::whole(coefficient * i64::from(point.y));
     }
 
     fn add_to_term(&mut self, location: u16, amount: Rational) {
@@ -458,51 +454,94 @@ fn reduce(equation: &mut Equation, solved: &[Option<Equation>]) {
     }
 }
 
-/// Equations of every relation reachable from `target` through unknown locations.
-fn component_equations(locations: &Locations, target: u16) -> Vec<Equation> {
+/// Locations tied together by plain offsets, each stored relative to its class root.
+/// Known positions all hang off one extra `origin` location sitting at 0,0.
+struct Classes {
+    parent: Vec<u16>,
+    /// Position of a location minus position of its parent.
+    shift: Vec<Point>,
+    origin: u16,
+}
+
+impl Classes {
+    fn new(positions: &[Option<Point>]) -> Self {
+        let origin = positions.len() as u16;
+        let mut parent: Vec<u16> = (0..=origin).collect();
+        let mut shift = vec![ORIGIN; positions.len() + 1];
+        for (location, position) in positions.iter().enumerate() {
+            if let Some(position) = *position {
+                parent[location] = origin;
+                shift[location] = position;
+            }
+        }
+        Self {
+            parent,
+            shift,
+            origin,
+        }
+    }
+
+    /// Class root of `location`, and `location`'s position minus the root's.
+    fn find(&mut self, location: u16) -> (u16, Point) {
+        let parent = self.parent[usize::from(location)];
+        if parent == location {
+            return (location, ORIGIN);
+        }
+        let (root, parent_shift) = self.find(parent);
+        let total = self.shift[usize::from(location)] + parent_shift;
+        self.parent[usize::from(location)] = root;
+        self.shift[usize::from(location)] = total;
+        (root, total)
+    }
+
+    /// Record `target = from + delta`.
+    fn link(&mut self, target: u16, from: u16, delta: Point) {
+        let (target_root, target_shift) = self.find(target);
+        let (from_root, from_shift) = self.find(from);
+        if target_root == from_root {
+            return;
+        }
+        // Keep the origin as the root of its class.
+        if target_root == self.origin {
+            self.parent[usize::from(from_root)] = target_root;
+            self.shift[usize::from(from_root)] = target_shift - delta - from_shift;
+        } else {
+            self.parent[usize::from(target_root)] = from_root;
+            self.shift[usize::from(target_root)] = from_shift + delta - target_shift;
+        }
+    }
+}
+
+/// Relations reachable from `target` through unknown locations.
+fn component_relations(locations: &Locations, target: u16) -> Vec<u16> {
     let mut visited = vec![false; locations.positions.len()];
     let mut seen = vec![false; locations.relations.len()];
     let mut stack = vec![target];
-    let mut equations = Vec::new();
+    let mut component = Vec::new();
     visited[usize::from(target)] = true;
 
     while let Some(location) = stack.pop() {
         for &index in locations.relations_of.of(location) {
-            let index = usize::from(index);
-            if seen[index] {
+            if seen[usize::from(index)] {
                 continue;
             }
-            seen[index] = true;
-            let (terms, term_count): ([(u16, i64); 3], usize) = match locations.relations[index] {
-                Relation::Offset { target, from, .. } => ([(target, 1), (from, -1), (0, 0)], 2),
-                Relation::Between {
-                    target,
-                    first,
-                    second,
-                } => ([(target, 2), (first, -1), (second, -1)], 3),
-            };
-            let mut equation = Equation::new();
-            if let Relation::Offset { delta, .. } = locations.relations[index] {
-                equation.constant = [
-                    Rational::whole(i64::from(delta.x)),
-                    Rational::whole(i64::from(delta.y)),
-                ];
-            }
-            for &(mentioned, coefficient) in &terms[..term_count] {
-                let known = locations.positions[usize::from(mentioned)];
-                equation.add_term(mentioned, coefficient, known);
-                if known.is_none() && !visited[usize::from(mentioned)] {
-                    visited[usize::from(mentioned)] = true;
-                    stack.push(mentioned);
+            seen[usize::from(index)] = true;
+            component.push(index);
+            let (mentioned, count) = locations.relations[usize::from(index)].mentioned();
+            for &other in &mentioned[..count] {
+                if locations.positions[usize::from(other)].is_none() && !visited[usize::from(other)]
+                {
+                    visited[usize::from(other)] = true;
+                    stack.push(other);
                 }
             }
-            equations.push(equation);
         }
     }
-    equations
+    component
 }
 
-/// Solve the component of `name` as a linear system (Gauss-Jordan on sparse equations).
+/// Solve the component of `name`: plain offsets are folded into classes first, only the
+/// `between` relations are left as a linear system over class roots.
 fn locate_by_elimination(input: &str, name: &str) -> Option<Point> {
     let locations = parse(input);
     let target = *locations.ids.get(&name_key(name))?;
@@ -510,9 +549,44 @@ fn locate_by_elimination(input: &str, name: &str) -> Option<Point> {
         return Some(position);
     }
 
+    let component = component_relations(&locations, target);
+    let mut classes = Classes::new(&locations.positions);
+    for &index in &component {
+        if let Relation::Offset {
+            target,
+            from,
+            delta,
+        } = locations.relations[usize::from(index)]
+        {
+            classes.link(target, from, delta);
+        }
+    }
+
+    let (target_root, target_shift) = classes.find(target);
+    if target_root == classes.origin {
+        return Some(target_shift);
+    }
+
     // Forward elimination only: a row may mention pivots chosen after it, never before.
     let mut solved: Vec<Option<Equation>> = vec![None; locations.positions.len()];
-    for mut equation in component_equations(&locations, target) {
+    for &index in &component {
+        let Relation::Between {
+            target,
+            first,
+            second,
+        } = locations.relations[usize::from(index)]
+        else {
+            continue;
+        };
+        let mut equation = Equation::new();
+        for (location, coefficient) in [(target, 2), (first, -1), (second, -1)] {
+            let (root, shift) = classes.find(location);
+            if root != classes.origin {
+                equation.add_to_term(root, Rational::whole(coefficient));
+            }
+            equation.subtract_known(coefficient, shift);
+        }
+
         reduce(&mut equation, &solved);
         if equation.terms.is_empty() {
             continue;
@@ -527,14 +601,14 @@ fn locate_by_elimination(input: &str, name: &str) -> Option<Point> {
         solved[usize::from(pivot)] = Some(equation);
     }
 
-    let mut target_equation = solved[usize::from(target)].take()?;
-    reduce(&mut target_equation, &solved);
-    if !target_equation.terms.is_empty() {
+    let mut root_equation = solved[usize::from(target_root)].take()?;
+    reduce(&mut root_equation, &solved);
+    if !root_equation.terms.is_empty() {
         return None;
     }
     Some(Point::new(
-        target_equation.constant[0].to_integer()?,
-        target_equation.constant[1].to_integer()?,
+        root_equation.constant[0].to_integer()? + target_shift.x,
+        root_equation.constant[1].to_integer()? + target_shift.y,
     ))
 }
 
