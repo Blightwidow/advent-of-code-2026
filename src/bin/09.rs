@@ -21,46 +21,49 @@ const SHAPES: [u8; 6] = [
     UP | LEFT,
 ];
 
-// (direction, opposite direction, column offset, row offset)
-const DIRECTIONS: [(u8, u8, i32, i32); 4] = [
-    (UP, DOWN, 0, -1),
-    (DOWN, UP, 0, 1),
-    (LEFT, RIGHT, -1, 0),
-    (RIGHT, LEFT, 1, 0),
-];
+// (direction, opposite direction), in the order of `offsets`.
+const DIRECTIONS: [(u8, u8); 4] = [(UP, DOWN), (DOWN, UP), (LEFT, RIGHT), (RIGHT, LEFT)];
 
+/// Index steps to the neighbors in `DIRECTIONS` order.
+fn offsets(grid: &Grid<u8>) -> [isize; 4] {
+    let width = grid.width as isize;
+    [-width, width, -1, 1]
+}
+
+/// Parses into a grid with a one tile wall border, so neighbors never need bounds checks.
 fn parse(input: &str) -> Grid<u8> {
-    let mut grid = Grid::parse(input);
-    for tile in &mut grid.bytes {
-        *tile = match *tile {
-            b'#' => WALL,
-            b'|' => UP | DOWN,
-            b'-' => LEFT | RIGHT,
-            b'F' => DOWN | RIGHT,
-            b'7' => DOWN | LEFT,
-            b'L' => UP | RIGHT,
-            b'J' => UP | LEFT,
-            _ => UNKNOWN,
-        };
+    let inner = Grid::parse(input);
+    let width = inner.width + 2;
+    let height = inner.height + 2;
+    let mut grid = Grid {
+        width,
+        height,
+        bytes: vec![WALL; (width * height) as usize],
+    };
+    for row in 0..inner.height {
+        for column in 0..inner.width {
+            grid.bytes[((row + 1) * width + column + 1) as usize] =
+                match inner.bytes[(row * inner.width + column) as usize] {
+                    b'#' => WALL,
+                    b'|' => UP | DOWN,
+                    b'-' => LEFT | RIGHT,
+                    b'F' => DOWN | RIGHT,
+                    b'7' => DOWN | LEFT,
+                    b'L' => UP | RIGHT,
+                    b'J' => UP | LEFT,
+                    _ => UNKNOWN,
+                };
+        }
     }
     grid
 }
 
-/// Returns `(must, can)` direction masks for the tile at `(column, row)`.
-fn connections(grid: &Grid<u8>, column: i32, row: i32) -> (u8, u8) {
+/// Returns `(must, can)` direction masks for the tile at `index`.
+fn connections(grid: &Grid<u8>, index: usize) -> (u8, u8) {
     let mut must = 0;
     let mut can = 0;
-    for (direction, opposite, column_offset, row_offset) in DIRECTIONS {
-        let neighbor_column = column + column_offset;
-        let neighbor_row = row + row_offset;
-        if neighbor_column < 0
-            || neighbor_row < 0
-            || neighbor_column >= grid.width
-            || neighbor_row >= grid.height
-        {
-            continue;
-        }
-        let neighbor = grid.bytes[(neighbor_row * grid.width + neighbor_column) as usize];
+    for ((direction, opposite), offset) in DIRECTIONS.into_iter().zip(offsets(grid)) {
+        let neighbor = grid.bytes[index.wrapping_add_signed(offset)];
         if neighbor == WALL {
             continue;
         }
@@ -74,147 +77,244 @@ fn connections(grid: &Grid<u8>, column: i32, row: i32) -> (u8, u8) {
     (must, can)
 }
 
-/// Shapes that fit the tile at `(column, row)`, as `(shapes, count)`.
-fn candidates(grid: &Grid<u8>, column: i32, row: i32) -> ([u8; 6], usize) {
-    let (must, can) = connections(grid, column, row);
-    let mut shapes = [UNKNOWN; 6];
-    let mut count = 0;
-    for shape in SHAPES {
-        if shape & must == must && shape & !can == 0 {
-            shapes[count] = shape;
-            count += 1;
+/// Shapes that fit a tile needing the `must` directions and allowed only the `can` ones,
+/// indexed by `must << 4 | can`, as `(shapes, count)`.
+const CANDIDATES: [([u8; 6], usize); 256] = {
+    let mut table = [([UNKNOWN; 6], 0); 256];
+    let mut key = 0;
+    while key < 256 {
+        let must = (key >> 4) as u8;
+        let can = (key & 0b1111) as u8;
+        let mut shape_index = 0;
+        while shape_index < SHAPES.len() {
+            let shape = SHAPES[shape_index];
+            if shape & must == must && shape & !can == 0 {
+                let count = table[key].1;
+                table[key].0[count] = shape;
+                table[key].1 = count + 1;
+            }
+            shape_index += 1;
         }
+        key += 1;
     }
-    (shapes, count)
+    table
+};
+
+/// Shapes that fit the tile at `index`, as `(shapes, count)`.
+fn candidates(grid: &Grid<u8>, index: usize) -> ([u8; 6], usize) {
+    let (must, can) = connections(grid, index);
+    CANDIDATES[usize::from(must << 4 | can)]
 }
 
-/// Queues the damaged neighbors of `index`: only they can be affected by its shape.
-fn push_unknown_neighbors(grid: &Grid<u8>, index: usize, pending: &mut Vec<usize>) {
-    let column = index as i32 % grid.width;
-    let row = index as i32 / grid.width;
-    for (_, _, column_offset, row_offset) in DIRECTIONS {
-        let neighbor_column = column + column_offset;
-        let neighbor_row = row + row_offset;
-        if neighbor_column < 0
-            || neighbor_row < 0
-            || neighbor_column >= grid.width
-            || neighbor_row >= grid.height
-        {
-            continue;
-        }
-        let neighbor = (neighbor_row * grid.width + neighbor_column) as usize;
-        if grid.bytes[neighbor] == UNKNOWN {
-            pending.push(neighbor);
-        }
-    }
-}
-
-fn push_all_unknown(grid: &Grid<u8>, pending: &mut Vec<usize>) {
-    pending.extend((0..grid.bytes.len()).filter(|&index| grid.bytes[index] == UNKNOWN));
-}
-
-/// Places every forced shape, starting from the tiles in `pending` and re-queueing the neighbors of
-/// each placement. Records placed indices in `trail`.
-/// With `trace_count` set, also fails when a placement closes a loop that misses some traces.
-/// Returns `false` when some damaged trace has no possible shape left.
-fn deduce(
-    grid: &mut Grid<u8>,
-    trail: &mut Vec<usize>,
-    pending: &mut Vec<usize>,
+/// Grid being repaired, with everything needed to apply and revert placements.
+struct Solver {
+    grid: Grid<u8>,
+    /// Damaged traces to re-check.
+    pending: Vec<usize>,
+    /// Placed indices, in order, so `undo` can revert them.
+    trail: Vec<usize>,
+    /// Total traces when loops must cover them all (part 2); `None` disables the loop tracking.
     trace_count: Option<usize>,
-) -> bool {
-    while let Some(index) = pending.pop() {
-        if grid.bytes[index] != UNKNOWN {
-            continue;
-        }
-        let (shapes, count) =
-            candidates(grid, index as i32 % grid.width, index as i32 / grid.width);
-        match count {
-            0 => {
-                pending.clear();
-                return false;
-            }
-            1 => {
-                grid.bytes[index] = shapes[0];
-                trail.push(index);
-                if trace_count.is_some_and(|count| closes_short_loop(grid, index, count)) {
-                    pending.clear();
-                    return false;
+    /// Union-find over connected traces. No path compression, so unions can be reverted.
+    parent: Vec<usize>,
+    size: Vec<usize>,
+    /// Roots that were attached under another root, in order.
+    unions: Vec<usize>,
+    /// For each trail entry, `unions.len()` before its placement.
+    union_marks: Vec<usize>,
+}
+
+impl Solver {
+    fn new(input: &str, require_single_loop: bool) -> Self {
+        let grid = parse(input);
+        let tile_count = grid.bytes.len();
+        let trace_count = grid.bytes.iter().filter(|&&tile| tile != WALL).count();
+        let mut solver = Self {
+            pending: (0..tile_count)
+                .filter(|&index| grid.bytes[index] == UNKNOWN)
+                .collect(),
+            grid,
+            trail: Vec::new(),
+            trace_count: require_single_loop.then_some(trace_count),
+            parent: if require_single_loop {
+                (0..tile_count).collect()
+            } else {
+                Vec::new()
+            },
+            size: if require_single_loop {
+                vec![1; tile_count]
+            } else {
+                Vec::new()
+            },
+            unions: Vec::new(),
+            union_marks: Vec::new(),
+        };
+        if require_single_loop {
+            // Join the traces already known, going right and down so each link is seen once.
+            let width = solver.grid.width as isize;
+            for index in 0..tile_count {
+                let tile = solver.grid.bytes[index];
+                if tile == UNKNOWN || tile == WALL {
+                    continue;
                 }
-                push_unknown_neighbors(grid, index, pending);
+                for (direction, offset) in [(DOWN, width), (RIGHT, 1)] {
+                    let neighbor = index.wrapping_add_signed(offset);
+                    if tile & direction != 0 && solver.grid.bytes[neighbor] != UNKNOWN {
+                        solver.join(index, neighbor);
+                    }
+                }
             }
-            _ => {}
+            solver.unions.clear();
         }
+        solver
     }
-    true
-}
 
-/// Reverts every placement recorded in `trail` after its first `length` entries.
-fn undo(grid: &mut Grid<u8>, trail: &mut Vec<usize>, length: usize) {
-    while trail.len() > length {
-        let index = trail.pop().unwrap();
-        grid.bytes[index] = UNKNOWN;
+    fn find(&self, mut index: usize) -> usize {
+        while self.parent[index] != index {
+            index = self.parent[index];
+        }
+        index
     }
-}
 
-/// Damaged trace with the fewest possible shapes (two when any exists).
-/// `None` when no damaged trace is left.
-fn branch_tile(grid: &Grid<u8>) -> Option<(usize, [u8; 6], usize)> {
-    let mut best: Option<(usize, [u8; 6], usize)> = None;
-    for row in 0..grid.height {
-        for column in 0..grid.width {
-            let index = (row * grid.width + column) as usize;
-            if grid.bytes[index] != UNKNOWN {
+    /// Joins the chains of both traces. Returns the loop length if they were already one chain.
+    fn join(&mut self, first: usize, second: usize) -> Option<usize> {
+        let first_root = self.find(first);
+        let second_root = self.find(second);
+        if first_root == second_root {
+            return Some(self.size[first_root]);
+        }
+        let (root, child) = if self.size[first_root] >= self.size[second_root] {
+            (first_root, second_root)
+        } else {
+            (second_root, first_root)
+        };
+        self.parent[child] = root;
+        self.size[root] += self.size[child];
+        self.unions.push(child);
+        None
+    }
+
+    /// Sets the shape of `index`. Returns `false` when it closes a loop that misses some traces.
+    fn place(&mut self, index: usize, shape: u8) -> bool {
+        self.grid.bytes[index] = shape;
+        self.trail.push(index);
+        let Some(trace_count) = self.trace_count else {
+            return true;
+        };
+        self.union_marks.push(self.unions.len());
+        let mut covers_all = true;
+        for ((direction, _), offset) in DIRECTIONS.into_iter().zip(offsets(&self.grid)) {
+            if shape & direction == 0 {
                 continue;
             }
-            let (shapes, count) = candidates(grid, column, row);
+            let neighbor = index.wrapping_add_signed(offset);
+            if self.grid.bytes[neighbor] != UNKNOWN
+                && let Some(length) = self.join(index, neighbor)
+            {
+                covers_all &= length == trace_count;
+            }
+        }
+        covers_all
+    }
+
+    /// Reverts every placement after the first `length` entries of the trail.
+    fn undo(&mut self, length: usize) {
+        while self.trail.len() > length {
+            let index = self.trail.pop().unwrap();
+            self.grid.bytes[index] = UNKNOWN;
+            if self.trace_count.is_none() {
+                continue;
+            }
+            let mark = self.union_marks.pop().unwrap();
+            while self.unions.len() > mark {
+                let child = self.unions.pop().unwrap();
+                let root = self.parent[child];
+                self.size[root] -= self.size[child];
+                self.parent[child] = child;
+            }
+        }
+    }
+
+    /// Queues the damaged neighbors of `index`: only they can be affected by its shape.
+    fn push_unknown_neighbors(&mut self, index: usize) {
+        for offset in offsets(&self.grid) {
+            let neighbor = index.wrapping_add_signed(offset);
+            if self.grid.bytes[neighbor] == UNKNOWN {
+                self.pending.push(neighbor);
+            }
+        }
+    }
+
+    /// Places every forced shape, starting from the queued tiles.
+    /// Returns `false` when a damaged trace has no possible shape left or a short loop closes.
+    fn deduce(&mut self) -> bool {
+        while let Some(index) = self.pending.pop() {
+            if self.grid.bytes[index] != UNKNOWN {
+                continue;
+            }
+            let (shapes, count) = candidates(&self.grid, index);
+            match count {
+                0 => {
+                    self.pending.clear();
+                    return false;
+                }
+                1 => {
+                    if !self.place(index, shapes[0]) {
+                        self.pending.clear();
+                        return false;
+                    }
+                    self.push_unknown_neighbors(index);
+                }
+                _ => {}
+            }
+        }
+        true
+    }
+
+    /// Damaged trace with the fewest possible shapes (two when any exists), scanning from `from`.
+    /// Returns it with the first damaged trace seen, which bounds every later scan.
+    /// `None` when no damaged trace is left.
+    fn branch_tile(&self, from: usize) -> Option<(usize, [u8; 6], usize, usize)> {
+        let mut best: Option<(usize, [u8; 6], usize)> = None;
+        let mut first_unknown = None;
+        for index in from..self.grid.bytes.len() {
+            if self.grid.bytes[index] != UNKNOWN {
+                continue;
+            }
+            first_unknown.get_or_insert(index);
+            let (shapes, count) = candidates(&self.grid, index);
             if best.is_none_or(|(_, _, best_count)| count < best_count) {
                 best = Some((index, shapes, count));
                 if count == 2 {
-                    return best;
+                    break;
                 }
             }
         }
+        let (index, shapes, count) = best?;
+        Some((index, shapes, count, first_unknown.unwrap()))
     }
-    best
-}
 
-/// Length of the closed loop through `start`, or `None` when the path from it is still open.
-fn loop_length(grid: &Grid<u8>, start: usize) -> Option<usize> {
-    let mut index = start;
-    let mut direction = grid.bytes[start] & grid.bytes[start].wrapping_neg();
-    let mut length = 0;
-    loop {
-        let (_, opposite, column_offset, row_offset) = DIRECTIONS
-            .into_iter()
-            .find(|&(candidate, ..)| candidate == direction)
-            .unwrap();
-        let column = index as i32 % grid.width + column_offset;
-        let row = index as i32 / grid.width + row_offset;
-        index = (row * grid.width + column) as usize;
-        let tile = grid.bytes[index];
-        if tile == UNKNOWN {
-            return None;
+    /// Depth-first search: deduce, branch on the tightest damaged trace, undo on failure.
+    fn solve(&mut self, from: usize) -> Option<u64> {
+        let start = self.trail.len();
+        if self.deduce() {
+            let Some((index, shapes, count, first_unknown)) = self.branch_tile(from) else {
+                return Some(score(&self.grid));
+            };
+            let after_deduce = self.trail.len();
+            for &shape in &shapes[..count] {
+                if self.place(index, shape) {
+                    self.push_unknown_neighbors(index);
+                    if let Some(total) = self.solve(first_unknown) {
+                        return Some(total);
+                    }
+                }
+                self.undo(after_deduce);
+            }
         }
-        length += 1;
-        if index == start {
-            return Some(length);
-        }
-        direction = tile & !opposite;
+        self.undo(start);
+        None
     }
-}
-
-/// Placing `index` closed a loop that leaves some traces outside it.
-fn closes_short_loop(grid: &Grid<u8>, index: usize, trace_count: usize) -> bool {
-    loop_length(grid, index).is_some_and(|length| length != trace_count)
-}
-
-/// Every trace belongs to one closed loop.
-fn is_single_loop(grid: &Grid<u8>, trace_count: usize) -> bool {
-    grid.bytes
-        .iter()
-        .position(|&tile| tile != WALL)
-        .is_some_and(|start| loop_length(grid, start) == Some(trace_count))
 }
 
 fn print_time(shape: u8) -> u64 {
@@ -230,66 +330,29 @@ fn print_time(shape: u8) -> u64 {
 }
 
 fn score(grid: &Grid<u8>) -> u64 {
+    let width = grid.width as usize;
     let mut total = 0;
-    for row in 0..grid.height {
-        for column in 0..grid.width {
-            let shape = grid.bytes[(row * grid.width + column) as usize];
-            let factor = 1 + row as u64 + 1000 * column as u64;
-            total += print_time(shape) * factor;
+    for (index, &shape) in grid.bytes.iter().enumerate() {
+        let time = print_time(shape);
+        if time == 0 {
+            continue;
         }
+        // The border is one tile wide, so the first real tile has factor 1.
+        let row = index / width - 1;
+        let column = index % width - 1;
+        total += time * (1 + row as u64 + 1000 * column as u64);
     }
     total
 }
 
 pub fn part_one(input: &str) -> Option<u64> {
-    let mut grid = parse(input);
-    let mut pending = Vec::new();
-    push_all_unknown(&grid, &mut pending);
-    deduce(&mut grid, &mut Vec::new(), &mut pending, None);
-    Some(score(&grid))
-}
-
-/// Depth-first search: deduce, branch on the tightest damaged trace, undo on failure.
-fn solve(
-    grid: &mut Grid<u8>,
-    trail: &mut Vec<usize>,
-    pending: &mut Vec<usize>,
-    trace_count: usize,
-) -> Option<u64> {
-    let start = trail.len();
-    if deduce(grid, trail, pending, Some(trace_count)) {
-        match branch_tile(grid) {
-            None => {
-                if is_single_loop(grid, trace_count) {
-                    return Some(score(grid));
-                }
-            }
-            Some((index, shapes, count)) => {
-                let after_deduce = trail.len();
-                for &shape in &shapes[..count] {
-                    grid.bytes[index] = shape;
-                    trail.push(index);
-                    if !closes_short_loop(grid, index, trace_count) {
-                        push_unknown_neighbors(grid, index, pending);
-                        if let Some(total) = solve(grid, trail, pending, trace_count) {
-                            return Some(total);
-                        }
-                    }
-                    undo(grid, trail, after_deduce);
-                }
-            }
-        }
-    }
-    undo(grid, trail, start);
-    None
+    let mut solver = Solver::new(input, false);
+    solver.deduce();
+    Some(score(&solver.grid))
 }
 
 pub fn part_two(input: &str) -> Option<u64> {
-    let mut grid = parse(input);
-    let mut pending = Vec::new();
-    push_all_unknown(&grid, &mut pending);
-    let trace_count = grid.bytes.iter().filter(|&&tile| tile != WALL).count();
-    solve(&mut grid, &mut Vec::new(), &mut pending, trace_count)
+    Solver::new(input, true).solve(0)
 }
 
 #[cfg(test)]
