@@ -19,9 +19,19 @@ type Door = (usize, i64);
 
 // Shortest steps between the door cells of a block, ignoring everything outside the block. Only
 // doors connected to at least one other door are kept, the others are dead ends.
+const MAX_DOORS: usize = 4;
+
+#[derive(Clone)]
 struct Table {
-    doors: Vec<Door>,
-    distance: Vec<Vec<u64>>,
+    count: usize,
+    doors: [Door; MAX_DOORS],
+    distance: [[u64; MAX_DOORS]; MAX_DOORS],
+}
+
+impl Table {
+    fn doors(&self) -> &[Door] {
+        &self.doors[..self.count]
+    }
 }
 
 struct Room {
@@ -39,30 +49,23 @@ impl Room {
             mundane.find_in_column(0),
             mundane.find_in_column(mundane.width - 1),
         ];
-        let doors = cells
-            .iter()
-            .enumerate()
-            .map(|(side, cell)| (side, i64::from(if side < 2 { cell.x } else { cell.y })))
-            .collect();
-
-        let distance = cells
-            .iter()
-            .map(|from_cell| {
-                let distances = flood(mundane, *from_cell);
-                cells
-                    .iter()
-                    .map(|to_cell| match distances[*to_cell] {
-                        UNREACHABLE => FAR,
-                        steps => u64::from(steps),
-                    })
-                    .collect()
-            })
-            .collect();
-
-        Self {
-            recursive,
-            table: Table { doors, distance },
+        let mut table = Table {
+            count: 4,
+            doors: [(0, 0); MAX_DOORS],
+            distance: [[FAR; MAX_DOORS]; MAX_DOORS],
+        };
+        for (side, from_cell) in cells.iter().enumerate() {
+            let offset = if side < 2 { from_cell.x } else { from_cell.y };
+            table.doors[side] = (side, i64::from(offset));
+            let distances = flood(mundane, *from_cell);
+            for (other, to_cell) in cells.iter().enumerate() {
+                if distances[*to_cell] != UNREACHABLE {
+                    table.distance[side][other] = u64::from(distances[*to_cell]);
+                }
+            }
         }
+
+        Self { recursive, table }
     }
 }
 
@@ -150,22 +153,24 @@ impl Workshop {
             for x in 0..grid_size {
                 let cell = Point::new(x, y);
                 first_node[cell] = node_count;
-                node_count += child_table(cell).doors.len();
+                node_count += child_table(cell).count;
             }
         }
 
-        let mut edges: Vec<Vec<(usize, u64)>> = vec![Vec::new(); node_count];
+        let mut edges = vec![[(0_usize, 0_u64); 4]; node_count];
+        let mut edge_count = vec![0_usize; node_count];
         let mut borders: Vec<(usize, Door)> = Vec::new();
         for y in 0..grid_size {
             for x in 0..grid_size {
                 let cell = Point::new(x, y);
                 let table = child_table(cell);
-                for (index, &(side, offset)) in table.doors.iter().enumerate() {
+                for (index, &(side, offset)) in table.doors().iter().enumerate() {
                     let node = first_node[cell] + index;
 
-                    for (other, &steps) in table.distance[index].iter().enumerate() {
+                    for (other, &steps) in table.distance[index][..table.count].iter().enumerate() {
                         if other != index && steps != FAR {
-                            edges[node].push((first_node[cell] + other, steps));
+                            edges[node][edge_count[node]] = (first_node[cell] + other, steps);
+                            edge_count[node] += 1;
                         }
                     }
 
@@ -173,11 +178,12 @@ impl Workshop {
                     if recursive.contains(next_cell) {
                         let neighbour = child_table(next_cell);
                         if let Some(position) = neighbour
-                            .doors
+                            .doors()
                             .iter()
                             .position(|&door| door == (side ^ 1, offset))
                         {
-                            edges[node].push((first_node[next_cell] + position, 1));
+                            edges[node][edge_count[node]] = (first_node[next_cell] + position, 1);
+                            edge_count[node] += 1;
                         }
                     } else {
                         let along = i64::from(if side < 2 { x } else { y });
@@ -189,16 +195,16 @@ impl Workshop {
 
         let mut rows: Vec<(Door, Vec<u64>)> = Vec::new();
         let mut distances = vec![FAR; node_count];
+        let mut heap = MinHeap::new();
         for &(source, door) in &borders {
             distances.fill(FAR);
-            let mut heap = MinHeap::new();
             distances[source] = 0;
             heap.push(0, source);
             while let Some((cost, node)) = heap.pop() {
                 if distances[node] < cost {
                     continue;
                 }
-                for &(next, steps) in &edges[node] {
+                for &(next, steps) in &edges[node][..edge_count[node]] {
                     if cost + steps < distances[next] {
                         distances[next] = cost + steps;
                         heap.push(cost + steps, next);
@@ -221,13 +227,19 @@ impl Workshop {
         let alive: Vec<usize> = (0..rows.len())
             .filter(|&index| rows[index].1.iter().any(|&steps| steps != FAR))
             .collect();
-        Table {
-            doors: alive.iter().map(|&index| rows[index].0).collect(),
-            distance: alive
-                .iter()
-                .map(|&from| alive.iter().map(|&to| rows[from].1[to]).collect())
-                .collect(),
+        assert!(alive.len() <= MAX_DOORS);
+        let mut table = Table {
+            count: alive.len(),
+            doors: [(0, 0); MAX_DOORS],
+            distance: [[FAR; MAX_DOORS]; MAX_DOORS],
+        };
+        for (from_index, &from) in alive.iter().enumerate() {
+            table.doors[from_index] = rows[from].0;
+            for (to_index, &to) in alive.iter().enumerate() {
+                table.distance[from_index][to_index] = rows[from].1[to];
+            }
         }
+        table
     }
 
     fn fewest_steps(&self) -> Option<u64> {
@@ -235,19 +247,29 @@ impl Workshop {
         let mut child_size = 0;
         for name in self.names() {
             let table = &self.room(name).table;
-            tables[name as usize] = Some(Table {
-                doors: table.doors.clone(),
-                distance: table.distance.clone(),
-            });
+            tables[name as usize] = Some(table.clone());
             child_size = self.room(name).recursive.width as i64;
         }
         // Level 0 tables are rooms, whose side equals the width of any recursive grid here.
         let mut size = child_size;
         let grid_size = child_size;
 
-        for _ in 0..=self.expansions {
+        // `needed[level]`: names whose table is required at that level.
+        let levels = self.expansions as usize + 1;
+        let mut needed = vec![[false; 256]; levels + 1];
+        needed[levels][ROOT_ROOM as usize] = true;
+        for level in (1..=levels).rev() {
+            let current = needed[level];
+            for name in self.names().filter(|&name| current[name as usize]) {
+                for &child in &self.room(name).recursive.bytes {
+                    needed[level - 1][child as usize] = true;
+                }
+            }
+        }
+
+        for level_needed in &needed[1..] {
             let mut next: [Option<Table>; 256] = std::array::from_fn(|_| None);
-            for name in self.names() {
+            for name in self.names().filter(|&name| level_needed[name as usize]) {
                 next[name as usize] = Some(self.build_table(name, &tables, size));
             }
             tables = next;
@@ -256,8 +278,8 @@ impl Workshop {
 
         let table = tables[ROOT_ROOM as usize].as_ref().unwrap();
         let mut best = FAR;
-        for (from, &(from_side, _)) in table.doors.iter().enumerate() {
-            for (to, &(to_side, _)) in table.doors.iter().enumerate() {
+        for (from, &(from_side, _)) in table.doors().iter().enumerate() {
+            for (to, &(to_side, _)) in table.doors().iter().enumerate() {
                 if from_side == LEFT_SIDE && to_side == RIGHT_SIDE {
                     best = best.min(table.distance[from][to]);
                 }
